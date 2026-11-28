@@ -1,61 +1,75 @@
-# Normalized AI Event Contract (`EVENTS.md`)
+# AI event contract (ai.secrets bridge)
 
-`ai.secrets` normalizes OpenCode CLI (`opencode serve`) events into a stable, provider-agnostic SSE event stream (`AiEvent`) for both the Secrets web frontend (`titan717/secrets`) and the `secrets-ai` terminal CLI.
+Version 2, 2026-11-28. The source of truth in code is [`ai.secrets/src/core/events.ts`](https://github.com/titan717/ai.secrets/blob/main/src/core/events.ts). The HTTP routes are defined in [`src/core/api.ts`](https://github.com/titan717/ai.secrets/blob/main/src/core/api.ts).
 
----
+The bridge reads OpenCode's **structured** event stream (`GET /event` on `opencode serve`) and never parses terminal text. Each mapping below was verified against real OpenCode 1.19.6 traces, which are recorded in [`ai.secrets/tests/fixtures/traces`](https://github.com/titan717/ai.secrets/tree/main/tests/fixtures/traces).
 
 ## Transport
 
-- Endpoint: `POST /v1/sessions/:id/messages`
-- Response: `200 OK`, `Content-Type: text/event-stream; charset=utf-8`
-- Frame format: `data: <JSON>\n\n`
-- Heartbeat: `: ping\n\n` every 15s
+`POST /v1/sessions/:id/messages` and `GET /v1/sessions/:id/events` respond with `text/event-stream`:
 
----
+```
+id: 42
+event: text.delta
+data: {"type":"text.delta","sessionId":"ses_…","text":"Hel"}
 
-## `AiEvent` Union Type
-
-```ts
-export type AiEvent =
-  | { type: "text.delta"; sessionId: string; text: string }
-  | { type: "reasoning.delta"; sessionId: string; text: string }
-  | { type: "tool.start"; sessionId: string; callId: string; name: string; input: unknown }
-  | { type: "tool.end"; sessionId: string; callId: string; output: unknown; error?: string }
-  | { type: "permission.request"; sessionId: string; permissionId: string; action: string; detail: unknown }
-  | { type: "question"; sessionId: string; questionId: string; text: string; options?: string[] }
-  | { type: "session.idle"; sessionId: string }
-  | { type: "error"; sessionId: string; message: string };
+: ping
 ```
 
----
+- `id` increases monotonically per session. To resume after a dropped connection, call `GET /v1/sessions/:id/events` with `Last-Event-ID: 42`; the bridge replays everything after 42 that is still in its buffer.
+- The message stream stays open through `permission.request` and `question` events and closes after `session.idle`.
+- `: ping` comments are sent every 15 s. Ignore them.
 
-## Event Mapping (OpenCode → `AiEvent`)
+## Core events (every client must handle these)
 
-| OpenCode Event | Condition / Source | Normalized `AiEvent` |
-|---|---|---|
-| `message.part.delta` | `part.type === "text"` | `{ type: "text.delta", sessionId, text }` |
-| `message.part.delta` | `part.type === "reasoning"` | `{ type: "reasoning.delta", sessionId, text }` |
-| `part.updated` | `part.type === "tool"` & `status === "running"` | `{ type: "tool.start", sessionId, callId, name, input }` |
-| `part.updated` | `part.type === "tool"` & `status === "completed" \| "error"` | `{ type: "tool.end", sessionId, callId, output, error? }` |
-| `permission.asked` / `permission.updated` | tool/edit/bash/github write needs approval | `{ type: "permission.request", sessionId, permissionId, action, detail }` |
-| `question.asked` | agent asks user a question | `{ type: "question", sessionId, questionId, text, options? }` |
-| `session.idle` / `session.updated` (`status: "idle"`) | turn completed | `{ type: "session.idle", sessionId }` |
-| `session.error` / stream failure | error occurred | `{ type: "error", sessionId, message }` |
+| type | fields | OpenCode source |
+| --- | --- | --- |
+| `text.delta` | `sessionId, text, messageId?, partId?` | `message.part.delta` whose `partID` was announced as a `text` part of an **assistant** message. If a provider does not stream, the unstreamed suffix of the final `message.part.updated` is emitted instead. |
+| `reasoning.delta` | `sessionId, text, messageId?, partId?` | Same, for `reasoning` parts |
+| `tool.start` | `sessionId, callId, name, input` | First `message.part.updated` of a `tool` part with `state.status:"running"` (input filled) |
+| `tool.end` | `sessionId, callId, name?, output, error?` | Tool part reaches `completed` (`state.output`) or `error` (`state.error`, e.g. a rejected permission) |
+| `permission.request` | `sessionId, permissionId, action, detail:{patterns, metadata, always, callId?}` | `permission.asked`. `action` is OpenCode's permission kind: `bash`, `edit`, `webfetch`, `external_directory`, or an MCP tool such as `github_create_pull_request` |
+| `question` | `sessionId, questionId, text, options?, questions?` | `question.asked`. `text`/`options` describe the first question; `questions` holds the full list |
+| `session.idle` | `sessionId` | `session.idle` (end of turn, also after errors and aborts) |
+| `error` | `sessionId, message, code?, retryable?` | `session.error`. `code` = OpenCode error name (`APIError`, `ProviderAuthError`, `MessageAbortedError`, `ContextOverflowError`, …). Response bodies and headers are never forwarded, and messages are redacted |
 
----
+## Extension events (optional for clients)
 
-## Permission Flow
+| type | fields | Source |
+| --- | --- | --- |
+| `usage` | `sessionId, messageId, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, costUsd` | Completed assistant `message.updated` (once per message/step) |
+| `status` | `sessionId, status: busy\|retry\|idle, message?, attempt?, nextAt?` | `session.status` (for example, rate-limit retries) |
+| `permission.resolved` | `sessionId, permissionId, reply: once\|always\|reject` | `permission.replied` |
+| `step` | `sessionId, step, maxSteps?` | `step-start` parts (agent iteration counter; `maxSteps` from effort) |
 
-1. Bridge emits `permission.request` (`permissionId`, `action`, `detail`).
-2. Client responds via `POST /v1/permissions/:id/respond`:
-   ```json
-   { "decision": "allow" }
-   ```
-   Valid decisions: `"allow"`, `"deny"`, `"allow_session"`.
-3. Bridge forwards the decision to OpenCode (`once` / `reject` / `always`) and resumes streaming.
+## Responding
 
----
+| Action | Route | Body |
+| --- | --- | --- |
+| Permission | `POST /v1/permissions/:permissionId/respond` | `{"decision":"allow"\|"deny"\|"allow_session"}` → OpenCode `once` / `reject` / `always` |
+| Question | `POST /v1/questions/:questionId/respond` | `{"answers":[["Blue"]]}` or `{"reject":true}` |
+| Abort | `POST /v1/sessions/:id/abort` | Produces `error{code:"MessageAbortedError"}` followed by `session.idle` |
 
-## Legacy Compatibility (`/v1/chat`)
+## Typical sequences (from the real traces)
 
-`ai.secrets` also preserves the V1 `/v1/chat`, `/v1/chat/:runId/confirm`, and `/v1/chat/:runId/stop` endpoints for backward compatibility with `titan717/secrets` (`AiStreamEvent`: `run`, `text`, `reasoning`, `tool_call`, `confirm_required`, `tool_result`, `step`, `done`, `error`).
+- Plain answer: `status(busy)` → `step` → `text.delta`… → `usage` → `status(idle)` → `session.idle`.
+- Tool + approval: `reasoning.delta` → `text.delta` → `tool.start(read)` → `tool.end(read)` → `usage` → `step` → `tool.start(bash)` → `permission.request(bash)` → *(client allows)* → `permission.resolved(once)` → `tool.end(bash)` → `usage` → `step` → `text.delta`… → `usage` → `session.idle`.
+- Denied: same, but `permission.resolved(reject)` → `tool.end{error:"The user rejected permission…"}`.
+- Provider error: `error{code:"APIError", message:"Invalid API key"}` → `session.idle`.
+
+## Legacy frontend compatibility
+
+The current Secrets web client (`secrets/packages/shared/src/ai.ts`) speaks the older `/v1/chat` contract. The bridge keeps it alive by adapting the events above:
+
+| Legacy event | From |
+| --- | --- |
+| `run {run_id}` (also the `x-run-id` header) | Session created for the chat |
+| `text {delta}` / `reasoning {delta}` | `text.delta` / `reasoning.delta` |
+| `tool_call {call_id, name, args, writes}` | `tool.start` |
+| `confirm_required {call_id, name, args}` | `permission.request` (`call_id` = permissionId) |
+| `tool_result {call_id, name, result, denied?}` | `tool.end` |
+| `step {step, max_steps}` | `step` |
+| `done {reason}` | `session.idle` (`stopped` after an abort) |
+| `error {message}` | `error` |
+
+`POST /v1/chat/:runId/confirm {call_id, approve}` maps to a permission response, and `POST /v1/chat/:runId/stop` maps to abort. New clients should use `/v1/sessions`.

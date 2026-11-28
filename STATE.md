@@ -1,36 +1,18 @@
 # STATE
 
-_Updated: 2026-11-28 (Phases 0–7 complete)_
+_Updated: 2026-11-28 (cycle 1, rebuild in progress)_
+
+## Audit of the previous attempt
+The earlier "Phases 0–7 complete" build of ai.secrets did **not** work against real OpenCode. It posted to `/session/:id/prompt` (that route does not exist), listened for `part.updated` (the real event is `message.part.updated`), and expected typed deltas (real `message.part.delta` events carry no part type, so every text delta was dropped). Its 13 tests passed only because its fake server mirrored those assumptions. The bridge is being rebuilt from scratch against the verified contract.
 
 ## Done
-- **Phase 0 (Research & Contracts)**:
-  - Verified push access (`admin`/`push`) to `titan717/ai.secrets` and `titan717/docs.secrets`.
-  - Documented OpenCode CLI (`opencode serve`, `/doc`, `/session`, `/event`, `opencode.json`, reasoning effort tiers, MCP servers, permissions) in `ai.secrets/docs/OPENCODE-NOTES.md`.
-  - Documented normalized `AiEvent` contract in `docs.secrets/EVENTS.md`.
-- **Phase 1 (Supervisor)**:
-  - `src/supervisor/config.ts` (`generateOpenCodeConfig`, `writeOpenCodeConfig` — never writes raw keys).
-  - `src/supervisor/opencode.ts` (`OpenCodeSupervisor` — free localhost port, `/doc` health check, crash auto-restart, clean shutdown).
-- **Phase 2 (Bridge API & Security)**:
-  - `src/security/auth.ts` (`0600` Bearer token in `~/.config/secrets-ai/config.json`, `verifyBearerToken`, `redactSecrets`).
-  - `src/bridge/normalize.ts` (`normalizeOpenCodeEvent` → `AiEvent`).
-  - `src/bridge/opencode-client.ts` (`OpenCodeClient` HTTP + SSE client).
-  - `src/bridge/routes.ts` & `src/app.ts` (`/v1/sessions`, `/v1/sessions/:id/messages`, `/v1/sessions/:id/abort`, `/v1/permissions/:id/respond`, `/v1/models`, `/v1/settings`, `/v1/settings/test-connection`, plus legacy `/v1/chat` compatibility).
-  - Default bind `127.0.0.1:8790` with `Authorization: Bearer <token>` on `/v1/*`.
-- **Phase 3 (Presets & Effort)**:
-  - `src/presets/effort.ts` (`mapEffort`: Low=3, Medium=8, High=20, Custom=user-defined + reasoning effort mapping).
-  - `src/presets/models.ts` (OpenRouter + Gemini model fetch, `?free_tools=1` filter, `testProviderConnection`).
-- **Phase 4 (MCP Servers)**:
-  - `src/mcp/secrets-mcp.ts` (`read_conversation`, `summarize_dock_channel`, `draft_message`).
-  - `src/mcp/github-mcp.ts` (`list_repos`, `read_file`, `search_code`, `list_issues`, `create_branch`, `commit_file`, `open_issue`, `open_pr`).
-- **Phase 5 (`secrets-ai` CLI)**:
-  - `src/cli/index.ts` (`init`, `auth`, `serve`, `chat`, `run`, `models`, `settings`).
-- **Phase 6 (Packaging)**:
-  - `Dockerfile`, `scripts/install-termux.sh`, `deploy/secrets-ai.service`, `.env.example`, `README.md`.
-- **Phase 7 (Tests)**:
-  - `tests/fake-opencode.mjs` + Vitest suite (`normalize.test.ts`, `supervisor.test.ts`, `bridge-e2e.test.ts`, `presets-mcp.test.ts`): 4 test files, 12/12 passing; `tsc --noEmit` & `tsup` build passing.
+- **Phase 0**: push access confirmed on `ai.secrets` and `docs.secrets`. The real `opencode-ai` 1.19.6 was run in the sandbox, with its OpenAPI spec and event stream verified, and the findings written to `ai.secrets/docs/OPENCODE-NOTES.md`. Six real event traces were recorded with a scripted local LLM (`tests/fixtures/traces`). `EVENTS.md` v2 and `AGENT-RUNTIME.md` are updated here.
+- **Core contracts** (`ai.secrets/src/core`): AiEvent, Settings/Secrets types, HTTP API contract, presets module contract, 0600 auth file + bearer token, redaction, logger, settings validation. 11 unit tests passing.
 
 ## In progress
-- None (all planned phases 0–7 implemented and verified against `fake-opencode.mjs`).
+- BUILDER-1: OpenCode client, stateful normalizer, supervisor, bridge API, legacy `/v1/chat` adapter, fake-opencode replay server, e2e tests (fake + real OpenCode).
+- BUILDER-2: OpenRouter/Gemini presets, opencode.json generation, effort → steps + nearest model variant, model listing, test-connection, secrets-mcp (stdio), GitHub MCP preset.
+- BUILDER-3: `secrets-ai` CLI (init/auth/serve/chat/run/models/settings/doctor), Dockerfile, compose, systemd, Termux/Linux installers, RUN-MODES.
 
 ## Next
-- Run the **Needs Real Key** verification checklist in `docs.secrets/HANDOFF.md` with a live OpenRouter/Gemini API key and `opencode` binary installed.
+- AMIT integration pass: wire all modules, run the e2e suites against both fake and real OpenCode, then write the README and HANDOFF.
