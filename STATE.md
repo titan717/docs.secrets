@@ -1,16 +1,21 @@
 # STATE
 
-_Updated: 2026-11-27 (cycle 1)_
+_Updated: 2026-11-28 (Phase 0 complete)_
 
 ## Done
-- Repos inspected; push access to `main` confirmed for all four (admin).
-- `api.secrets`: monorepo scaffold, `packages/shared` contracts (envelope, REST, WS, AI, voice), CI, Dockerfile, render.yaml, railway.json, vercel.json.
-- `docs.secrets`: PRD, architecture, design system, ADRs 0001–0005, agent runtime, assets (logo, mascot, mockup, blueprint).
+- **Phase 0 (Research & Contracts)**:
+  - Verified push access (`admin`/`push`) to `titan717/ai.secrets` and `titan717/docs.secrets`.
+  - Inspected `titan717/secrets` frontend AI panel (`src/lib/ai/*`, `src/routes/ai/*`) and documented all expected endpoints, headers, and SSE shapes.
+  - Researched OpenCode CLI (`opencode serve`, `/doc`, `/session`, `/event`, `@opencode-ai/sdk`, `opencode.json` schema, reasoning effort tiers, MCP server config, permission rules).
+  - Wrote `ai.secrets/docs/OPENCODE-NOTES.md` and `docs.secrets/EVENTS.md` (normalized `AiEvent` contract).
 
 ## In progress
-- BUILDER-1: apps/api (auth, profiles, messaging, WS, Docks, attachments).
-- BUILDER-2: apps/web (shell, design system, auth, chat, Docks, AI panel, calls, settings).
-- BUILDER-3: ai.secrets (providers, agent loop, tools) and voice.secretsapi (LiveKit).
+- **Phase 1**: OpenCode Supervisor (`src/supervisor/`): spawn & health-check `opencode serve` per workspace, generate `opencode.json`, auto-restart on crash, clean shutdown.
+- **Phase 2**: Bridge API (`src/bridge/`): `/v1/sessions`, `/v1/sessions/:id/messages` (SSE normalized `AiEvent`), `/v1/permissions/:id/respond`, `/v1/models`, `/v1/settings`, Bearer token auth (`0600`), legacy `/v1/chat` compatibility.
 
 ## Next
-Integration pass, end-to-end smoke run, deploy verification, then polish → Moments → Notes → Tasks → Vault.
+- **Phase 3**: OpenRouter/Gemini presets, test-connection, effort mapping (Low=3, Medium=8, High=20, Custom).
+- **Phase 4**: MCP servers (`secrets-mcp` + GitHub MCP preset).
+- **Phase 5**: `secrets-ai` terminal CLI (`init`, `auth`, `serve`, `chat`, `run`, `models`, `settings`).
+- **Phase 6**: Packaging (`Dockerfile`, Termux install script, systemd unit, README).
+- **Phase 7**: Vitest suite with fake `opencode` server, reconnects, session persistence, usage/cost display.
